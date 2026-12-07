@@ -1,140 +1,202 @@
-import { useMemo, useState, type FormEvent } from "react";
-import { ChevronDown, ChevronUp, Plus, Stethoscope, Trash2 } from "lucide-react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ExternalLink,
+  Info,
+  Loader2,
+  RefreshCw,
+  Send,
+  ShieldAlert,
+  Stethoscope,
+} from "lucide-react";
 import { TopBar, type ActiveView } from "./components/TopBar";
-import { ResultsPanel } from "./components/ResultsPanel";
 import { DatabaseLookupView } from "./components/DatabaseLookupView";
 import { SeverityGuideView } from "./components/SeverityGuideView";
-import { CLINICAL_CASE_PRESETS } from "./data/clinicalPresets";
+import { MarkdownReport } from "./components/MarkdownReport";
+import {
+  CLINICAL_CASE_PRESETS,
+  MEDICAL_DISCLAIMER_TEXT,
+} from "./data/clinicalPresets";
 import type {
+  ChatMessage,
+  ChatTurnResponse,
   ClinicalCasePreset,
-  ClinicalContextInput,
-  InteractionAnalysisResult,
 } from "./types/clinical";
 
-export default function App() {
-  const [activeView, setActiveView] = useState<ActiveView>("analyzer");
-  const [medicationsText, setMedicationsText] = useState("");
-  const [quickAddInput, setQuickAddInput] = useState("");
-  const [showContext, setShowContext] = useState(false);
-  const [context, setContext] = useState<ClinicalContextInput>({
-    age: "",
-    egfr: "",
-    notes: "",
-  });
+const QUICK_PROMPTS = [
+  "Kiểm tra tương tác Warfarin + Aspirin",
+  "Nên uống các thuốc này cách nhau bao lâu?",
+  "Có thực phẩm nào cần kiêng không?",
+];
 
+function createSessionId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `sess-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function formatTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString("vi-VN", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export default function App() {
+  const [activeView, setActiveView] = useState<ActiveView>("chat");
+  const [sessionId, setSessionId] = useState<string>(() => createSessionId());
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [inputText, setInputText] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<InteractionAnalysisResult | null>(null);
+  const [failedPrompt, setFailedPrompt] = useState<string | null>(null);
 
-  const estimatedDrugCount = useMemo(() => {
-    return medicationsText
-      .split(/[\n,;]+/)
-      .map((s) => s.trim())
-      .filter(Boolean).length;
-  }, [medicationsText]);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  async function runAnalysis(
-    overrideText?: string,
-    overrideContext?: ClinicalContextInput
-  ) {
-    const textToAnalyze = (overrideText ?? medicationsText).trim();
-    const ctxToUse = overrideContext ?? context;
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, loading]);
 
-    if (!textToAnalyze) {
-      setError("Vui lòng nhập ít nhất một hoặc nhiều thuốc để tiến hành phân tích.");
-      return;
+  async function sendMessage(rawText?: string, isRetry = false) {
+    const content = (rawText ?? inputText).trim();
+    if (!content || loading) return;
+
+    const historyForServer = (isRetry ? messages.slice(0, -1) : messages).map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
+
+    setActiveView("chat");
+    if (!isRetry) {
+      const userMsg: ChatMessage = {
+        id: `user-${Date.now()}`,
+        role: "user",
+        content,
+        timestamp: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      if (!rawText) {
+        setInputText("");
+      }
     }
-
-    setActiveView("analyzer");
     setLoading(true);
     setError(null);
+    setFailedPrompt(null);
 
     try {
-      const response = await fetch("/api/interactions/analyze", {
+      const response = await fetch("/api/chat/message", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          medications: textToAnalyze,
-          context: ctxToUse,
+          sessionId,
+          message: content,
+          history: historyForServer,
         }),
       });
 
-      const data = (await response.json()) as InteractionAnalysisResult & {
+      const data = (await response.json()) as ChatTurnResponse & {
         error?: string;
       };
 
       if (!response.ok) {
         throw new Error(
-          data.error || "Hệ thống không thể hoàn tất phân tích. Vui lòng thử lại."
+          data.error || "Không thể nhận phản hồi từ Dược sĩ AI. Vui lòng thử lại."
         );
       }
 
-      setResult(data);
+      const aiMsg: ChatMessage = {
+        id: `ai-${Date.now()}`,
+        role: "assistant",
+        content: data.reply,
+        timestamp: new Date().toISOString(),
+        verifiedDrugs: data.verifiedDrugs,
+        databasesUsed: data.databasesUsed,
+      };
+
+      setMessages((prev) => [...prev, aiMsg]);
     } catch (err) {
+      setFailedPrompt(content);
       setError(
         err instanceof Error
           ? err.message
-          : "Lỗi kết nối máy chủ phân tích tương tác thuốc."
+          : "Lỗi kết nối máy chủ hội thoại Dược sĩ AI."
       );
     } finally {
       setLoading(false);
     }
   }
 
-  function handleFormSubmit(e: FormEvent) {
-    e.preventDefault();
-    void runAnalysis();
+  async function handleNewConversation() {
+    const oldSessionId = sessionId;
+    const nextSessionId = createSessionId();
+
+    setSessionId(nextSessionId);
+    setMessages([]);
+    setInputText("");
+    setError(null);
+    setLoading(false);
+    setActiveView("chat");
+
+    try {
+      await fetch("/api/chat/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sessionId: oldSessionId }),
+      });
+    } catch {
+      // Best-effort server cleanup
+    }
   }
 
-  function handleQuickAddDrug() {
-    const clean = quickAddInput.trim();
-    if (!clean) return;
-    setMedicationsText((prev) => {
-      const base = prev.trim();
-      return base ? `${base}\n${clean}` : clean;
-    });
-    setQuickAddInput("");
+  function handleFormSubmit(e: FormEvent) {
+    e.preventDefault();
+    void sendMessage();
+  }
+
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      void sendMessage();
+    }
+  }
+
+  function handlePresetClick(preset: ClinicalCasePreset) {
+    const formattedDrugs = preset.medications.replace(/\n+/g, ", ");
+    const contextInfo = [preset.context.age, preset.context.egfr, preset.context.notes]
+      .filter(Boolean)
+      .join(" · ");
+    const prompt = contextInfo
+      ? `Phân tích tương tác thuốc cho bệnh nhân (${contextInfo}) đang dùng: ${formattedDrugs}`
+      : `Phân tích tương tác thuốc cho đơn thuốc: ${formattedDrugs}`;
+
+    void sendMessage(prompt);
   }
 
   function handleAddFromDatabase(drugName: string) {
-    setMedicationsText((prev) => {
+    setInputText((prev) => {
       const base = prev.trim();
-      return base ? `${base}\n${drugName}` : drugName;
+      return base ? `${base}, ${drugName}` : `Kiểm tra tương tác thuốc của ${drugName} với `;
     });
-    setActiveView("analyzer");
-  }
-
-  function applyPreset(preset: ClinicalCasePreset, autoRun = false) {
-    setMedicationsText(preset.medications);
-    setContext(preset.context);
-    setShowContext(true);
-    setError(null);
-    setActiveView("analyzer");
-    if (autoRun) {
-      void runAnalysis(preset.medications, preset.context);
-    }
-  }
-
-  function handleClearAll() {
-    setMedicationsText("");
-    setQuickAddInput("");
-    setContext({ age: "", egfr: "", notes: "" });
-    setResult(null);
-    setError(null);
-    setActiveView("analyzer");
-  }
-
-  function handleTopBarPrimaryAction() {
-    const hasContent = Boolean(medicationsText.trim() || result);
-    if (hasContent) {
-      handleClearAll();
-    } else {
-      applyPreset(CLINICAL_CASE_PRESETS[0], true);
-    }
+    setActiveView("chat");
+    setTimeout(() => textareaRef.current?.focus(), 50);
   }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {/* Student identification header at the very top of the page */}
       <div className="border-b border-slate-200 bg-slate-100/80">
         <div className="mx-auto flex max-w-[1400px] flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2 text-xs text-slate-700 sm:px-6 lg:px-8">
           <span>
@@ -152,206 +214,41 @@ export default function App() {
       <TopBar
         activeView={activeView}
         onSelectView={setActiveView}
-        hasContent={Boolean(medicationsText.trim() || result)}
-        onPrimaryAction={handleTopBarPrimaryAction}
+        onNewConversation={() => void handleNewConversation()}
       />
 
-      <main className="flex-1 mx-auto w-full max-w-[1400px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="flex-1 mx-auto w-full max-w-[1400px] px-4 py-5 sm:px-6 lg:px-8">
         {activeView === "database" && (
           <DatabaseLookupView onAddDrugToList={handleAddFromDatabase} />
         )}
 
         {activeView === "severity-guide" && (
-          <SeverityGuideView onGoToAnalyzer={() => setActiveView("analyzer")} />
+          <SeverityGuideView onGoToAnalyzer={() => setActiveView("chat")} />
         )}
 
-        {activeView === "analyzer" && (
-          <div className="flex flex-col lg:flex-row lg:items-start gap-6 lg:gap-8">
-            {/* Left Control Column */}
-            <aside className="w-full lg:w-[400px] xl:w-[430px] shrink-0 border border-slate-200 bg-white rounded-xl divide-y divide-slate-200">
-              <form onSubmit={handleFormSubmit} className="p-6 space-y-5">
-                <div>
-                  <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#0F4C81]">
-                    <Stethoscope className="h-4 w-4" aria-hidden="true" />
-                    <span>Trợ lý Dược sĩ Lâm sàng</span>
-                  </div>
-                  <h1 className="mt-1.5 font-display text-xl font-bold tracking-tight text-slate-900">
-                    Tra cứu &amp; Cảnh báo Tương tác Thuốc
-                  </h1>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                    Nhập danh sách thuốc bệnh nhân đang dùng để kiểm tra tương tác tiềm ẩn
-                    và giải thích cơ chế dược lý.
-                  </p>
+        {activeView === "chat" && (
+          <div className="flex flex-col lg:flex-row lg:items-stretch gap-6">
+            {/* Left Clinical Reference Rail (Desktop) */}
+            <aside className="hidden lg:flex lg:flex-col lg:w-[310px] shrink-0 border border-slate-200 bg-white rounded-xl divide-y divide-slate-200">
+              <div className="p-5 space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-[#0F4C81]">
+                  <Stethoscope className="h-4 w-4" aria-hidden="true" />
+                  <span>Dược sĩ Lâm sàng AI</span>
                 </div>
+                <h1 className="font-display text-lg font-bold tracking-tight text-slate-900">
+                  Hội thoại Tương tác Thuốc
+                </h1>
+                <p className="text-xs leading-relaxed text-slate-600">
+                  Trợ lý ghi nhớ ngữ cảnh trong suốt phiên trò chuyện để bạn hỏi tiếp về
+                  thời điểm uống thuốc, thực phẩm cần kiêng hoặc hướng xử trí.
+                </p>
+              </div>
 
-                {/* Quick single drug append */}
+              <div className="p-5 space-y-3 flex-1 overflow-y-auto">
                 <div>
-                  <label
-                    htmlFor="quick-add-drug"
-                    className="block text-xs font-medium text-slate-700"
-                  >
-                    Thêm nhanh từng thuốc
-                  </label>
-                  <div className="mt-1.5 flex gap-2">
-                    <input
-                      id="quick-add-drug"
-                      type="text"
-                      value={quickAddInput}
-                      onChange={(e) => setQuickAddInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter") {
-                          e.preventDefault();
-                          handleQuickAddDrug();
-                        }
-                      }}
-                      placeholder="Ví dụ: Warfarin 5mg"
-                      className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleQuickAddDrug}
-                      disabled={!quickAddInput.trim()}
-                      className="inline-flex items-center gap-1 px-3 py-2 text-xs font-semibold text-slate-700 border border-slate-300 hover:bg-slate-50 disabled:opacity-40 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Thêm</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Main medication list textarea */}
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <label
-                      htmlFor="medication-list"
-                      className="block text-xs font-semibold text-slate-800"
-                    >
-                      Danh sách các loại thuốc bệnh nhân đang dùng
-                    </label>
-                    {medicationsText.trim() && (
-                      <button
-                        type="button"
-                        onClick={handleClearAll}
-                        className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-rose-700 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="h-3 w-3" aria-hidden="true" />
-                        <span>Xóa</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <textarea
-                    id="medication-list"
-                    rows={6}
-                    value={medicationsText}
-                    onChange={(e) => setMedicationsText(e.target.value)}
-                    placeholder={`Nhập mỗi thuốc một dòng hoặc cách nhau bởi dấu phẩy:\nWarfarin 5mg\nAspirin 81mg\nClopidogrel 75mg\nOmeprazole 20mg`}
-                    className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20"
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-xs text-slate-500">
-                    <span>Hỗ trợ tên hoạt chất, biệt dược hoặc tiếng Việt</span>
-                    <span className="font-mono tabular-nums">
-                      {estimatedDrugCount} thuốc
-                    </span>
-                  </div>
-                </div>
-
-                {/* Optional patient clinical context */}
-                <div className="border-t border-slate-100 pt-3">
-                  <button
-                    type="button"
-                    onClick={() => setShowContext((prev) => !prev)}
-                    className="w-full flex items-center justify-between py-1 text-xs font-medium text-slate-700 hover:text-slate-900 cursor-pointer"
-                  >
-                    <span>Thông số lâm sàng bệnh nhân (Tùy chọn)</span>
-                    {showContext ? (
-                      <ChevronUp className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-4 w-4 text-slate-400" aria-hidden="true" />
-                    )}
-                  </button>
-
-                  {showContext && (
-                    <div className="mt-3 space-y-3">
-                      <div className="grid grid-cols-2 gap-3">
-                        <div>
-                          <label
-                            htmlFor="patient-age"
-                            className="block text-xs text-slate-600"
-                          >
-                            Tuổi
-                          </label>
-                          <input
-                            id="patient-age"
-                            type="text"
-                            value={context.age ?? ""}
-                            onChange={(e) =>
-                              setContext((prev) => ({ ...prev, age: e.target.value }))
-                            }
-                            placeholder="VD: 68 tuổi"
-                            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
-                          />
-                        </div>
-                        <div>
-                          <label
-                            htmlFor="patient-egfr"
-                            className="block text-xs text-slate-600"
-                          >
-                            eGFR / CrCl
-                          </label>
-                          <input
-                            id="patient-egfr"
-                            type="text"
-                            value={context.egfr ?? ""}
-                            onChange={(e) =>
-                              setContext((prev) => ({ ...prev, egfr: e.target.value }))
-                            }
-                            placeholder="VD: 45 mL/phút"
-                            className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="patient-notes"
-                          className="block text-xs text-slate-600"
-                        >
-                          Bệnh lý nền / Ghi chú
-                        </label>
-                        <input
-                          id="patient-notes"
-                          type="text"
-                          value={context.notes ?? ""}
-                          onChange={(e) =>
-                            setContext((prev) => ({ ...prev, notes: e.target.value }))
-                          }
-                          placeholder="VD: Suy thận mạn giai đoạn 3, tiền sử xuất huyết tiêu hóa"
-                          className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-900 focus:border-[#0F4C81] focus:outline-none"
-                        />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Primary Submit CTA */}
-                <button
-                  type="submit"
-                  disabled={loading || !medicationsText.trim()}
-                  className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-[#0F4C81] hover:bg-[#0B3B66] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F4C81]"
-                >
-                  {loading ? "Đang phân tích..." : "Phân tích"}
-                </button>
-              </form>
-
-              {/* Curated Clinical Case Presets for Pharmacy Students */}
-              <div className="p-6 space-y-3">
-                <div>
-                  <h2 className="font-display text-sm font-semibold text-slate-900">
-                    Ca lâm sàng mẫu cho sinh viên Dược
+                  <h2 className="font-display text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Ca lâm sàng khởi đầu nhanh
                   </h2>
-                  <p className="mt-0.5 text-xs text-slate-500">
-                    Chọn nhanh một phác đồ điển hình để nạp vào ô nhập liệu
-                  </p>
                 </div>
 
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg overflow-hidden">
@@ -359,8 +256,9 @@ export default function App() {
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => applyPreset(preset, false)}
-                      className="w-full text-left px-3.5 py-3 bg-white hover:bg-slate-50 transition-colors cursor-pointer block"
+                      disabled={loading}
+                      onClick={() => handlePresetClick(preset)}
+                      className="w-full text-left px-3.5 py-2.5 bg-white hover:bg-slate-50 disabled:opacity-50 transition-colors cursor-pointer block"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold text-slate-900">
@@ -377,30 +275,267 @@ export default function App() {
                   ))}
                 </div>
               </div>
+
+              <div className="p-5 space-y-2.5 text-xs">
+                <p className="font-semibold text-slate-700">Phân tầng mức độ</p>
+                <div className="space-y-1.5 text-slate-600">
+                  <div className="flex items-center gap-2">
+                    <AlertOctagon className="h-3.5 w-3.5 text-rose-700 shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong className="text-rose-700">Nghiêm trọng:</strong> Tránh phối hợp
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle className="h-3.5 w-3.5 text-amber-700 shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong className="text-amber-700">Trung bình:</strong> Theo dõi / Chỉnh liều
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Info className="h-3.5 w-3.5 text-teal-700 shrink-0" aria-hidden="true" />
+                    <span>
+                      <strong className="text-teal-700">Nhẹ:</strong> Lưu ý triệu chứng
+                    </span>
+                  </div>
+                </div>
+              </div>
             </aside>
 
-            {/* Main Clinical Results Viewport */}
-            <section className="flex-1 min-w-0">
-              <ResultsPanel
-                loading={loading}
-                error={error}
-                result={result}
-                onRetry={() => void runAnalysis()}
-                onLoadSampleCase={() =>
-                  applyPreset(CLINICAL_CASE_PRESETS[0], true)
-                }
-                onOpenDatabase={() => setActiveView("database")}
-              />
+            {/* Main Multi-turn Chat Container */}
+            <section
+              aria-label="Khung hội thoại Dược sĩ AI"
+              className="flex-1 min-w-0 flex flex-col border border-slate-200 bg-white rounded-xl overflow-hidden min-h-[580px] lg:h-[calc(100vh-148px)]"
+            >
+              {/* Chat Header */}
+              <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-4 bg-white">
+                <div className="min-w-0">
+                  <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
+                    Tư vấn &amp; Phân tích Tương tác Thuốc Đa lượt
+                  </h2>
+                  <p className="text-xs text-slate-500 truncate">
+                    Tích hợp dữ liệu NIH RxNorm &amp; OpenFDA · Lưu ngữ cảnh phiên hiện tại
+                  </p>
+                </div>
+                <span className="font-mono text-xs tabular-nums text-slate-500 whitespace-nowrap shrink-0">
+                  {messages.length} tin nhắn
+                </span>
+              </div>
+
+              {/* Scrollable Message Bubbles Area */}
+              <div className="flex-1 overflow-y-auto px-4 py-5 sm:px-6 space-y-5 bg-slate-50/50">
+                {messages.length === 0 && !loading && (
+                  <div className="max-w-2xl mx-auto my-4 border border-slate-200 bg-white rounded-xl p-6 space-y-5">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-slate-900">
+                        Xin chào! Tôi là Trợ lý Dược sĩ Lâm sàng AI
+                      </h3>
+                      <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
+                        Hãy nhập danh sách thuốc bệnh nhân đang dùng hoặc đặt câu hỏi dược
+                        lâm sàng bên dưới. Bạn có thể tiếp tục hỏi sâu hơn về thời điểm
+                        uống thuốc, thực phẩm cần tránh hoặc chỉ số theo dõi ngay trong cùng
+                        phiên trò chuyện.
+                      </p>
+                    </div>
+
+                    <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Hoặc bắt đầu bằng một ca lâm sàng mẫu
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {CLINICAL_CASE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => handlePresetClick(preset)}
+                            className="text-left p-3 rounded-lg border border-slate-200 hover:border-[#0F4C81] hover:bg-slate-50 transition-colors cursor-pointer"
+                          >
+                            <div className="text-xs font-semibold text-slate-900">
+                              {preset.title}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-500">
+                              {preset.specialty} · {preset.medications.replace(/\n+/g, ", ")}
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="border border-amber-200 bg-amber-50/60 rounded-lg p-3.5 flex items-start gap-2.5 text-xs text-slate-700">
+                      <ShieldAlert
+                        className="h-4 w-4 text-amber-700 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span>{MEDICAL_DISCLAIMER_TEXT}</span>
+                    </div>
+                  </div>
+                )}
+
+                {messages.map((msg) => {
+                  const isUser = msg.role === "user";
+
+                  if (isUser) {
+                    return (
+                      <div key={msg.id} className="flex justify-end">
+                        <div className="max-w-[85%] sm:max-w-[72%] rounded-2xl rounded-br-sm bg-[#0F4C81] text-white px-4 py-3 shadow-xs">
+                          <p className="text-sm leading-relaxed whitespace-pre-wrap">
+                            {msg.content}
+                          </p>
+                          <div className="mt-1.5 text-right font-mono text-[11px] tabular-nums text-blue-100/80">
+                            Bạn · {formatTime(msg.timestamp)}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div key={msg.id} className="flex justify-start">
+                      <div className="max-w-[94%] sm:max-w-[85%] rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-5 py-4 shadow-xs space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
+                          <div className="flex items-center gap-2 text-xs font-semibold text-[#0F4C81]">
+                            <Stethoscope className="h-4 w-4" aria-hidden="true" />
+                            <span>Dược sĩ lâm sàng AI</span>
+                          </div>
+                          <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                            {formatTime(msg.timestamp)}
+                          </span>
+                        </div>
+
+                        {msg.verifiedDrugs && msg.verifiedDrugs.length > 0 && (
+                          <div className="text-xs text-slate-500 leading-relaxed pb-1">
+                            <span className="font-medium text-slate-600">
+                              Đối chiếu NIH RxNorm / OpenFDA:
+                            </span>{" "}
+                            {msg.verifiedDrugs.map((drug, idx) => (
+                              <span key={`${drug.genericNameEn}-${idx}`}>
+                                {idx > 0 && " · "}
+                                <span className="text-slate-700 font-medium">
+                                  {drug.name}
+                                </span>
+                                {drug.rxcui && (
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    {" "}
+                                    (RxCUI {drug.rxcui})
+                                  </span>
+                                )}
+                                {drug.fdaSetId && (
+                                  <>
+                                    {" "}
+                                    <a
+                                      href={`https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(
+                                        drug.fdaSetId
+                                      )}`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="inline-flex items-center gap-0.5 text-[#0F4C81] hover:underline"
+                                    >
+                                      <span>DailyMed</span>
+                                      <ExternalLink
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                    </a>
+                                  </>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <MarkdownReport content={msg.content} />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {loading && (
+                  <div className="flex justify-start" aria-live="polite">
+                    <div className="rounded-2xl rounded-bl-sm border border-slate-200 bg-white px-4 py-3 inline-flex items-center gap-2.5 text-sm text-slate-700 shadow-xs">
+                      <Loader2
+                        className="h-4 w-4 animate-spin text-[#0F4C81]"
+                        aria-hidden="true"
+                      />
+                      <span>Dược sĩ AI đang trả lời...</span>
+                    </div>
+                  </div>
+                )}
+
+                {error && (
+                  <div className="border border-rose-200 bg-rose-50 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs sm:text-sm text-rose-800">
+                    <div className="flex items-start gap-2.5">
+                      <AlertOctagon
+                        className="h-4 w-4 text-rose-700 shrink-0 mt-0.5"
+                        aria-hidden="true"
+                      />
+                      <span>{error}</span>
+                    </div>
+                    {failedPrompt && (
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void sendMessage(failedPrompt, true)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#0F4C81] hover:bg-[#0B3B66] rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Thử gửi lại</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Bottom Dock: 3 Quick Prompts + Message Input */}
+              <div className="border-t border-slate-200 bg-white p-3.5 sm:px-5 sm:py-4 space-y-3">
+                {/* 3 Quick Prompts right above the input */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-500 mr-1">
+                    Gợi ý nhanh:
+                  </span>
+                  {QUICK_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      disabled={loading}
+                      onClick={() => void sendMessage(prompt)}
+                      className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 hover:text-slate-900 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Chat Input Form (Enter to send) */}
+                <form onSubmit={handleFormSubmit} className="flex items-end gap-2.5">
+                  <textarea
+                    ref={textareaRef}
+                    rows={2}
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    onKeyDown={handleKeyDown}
+                    disabled={loading}
+                    placeholder="Nhập danh sách thuốc bệnh nhân đang dùng hoặc câu hỏi tiếp theo (nhấn Enter để gửi, Shift+Enter xuống dòng)..."
+                    className="flex-1 min-w-0 resize-none rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-[#0F4C81] focus:outline-none focus:ring-2 focus:ring-[#0F4C81]/20 disabled:bg-slate-50"
+                  />
+                  <button
+                    type="submit"
+                    disabled={loading || !inputText.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-3 text-sm font-semibold text-white bg-[#0F4C81] hover:bg-[#0B3B66] disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F4C81]"
+                  >
+                    <Send className="h-4 w-4" aria-hidden="true" />
+                    <span>Gửi</span>
+                  </button>
+                </form>
+              </div>
             </section>
           </div>
         )}
       </main>
 
       <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto max-w-[1400px] px-4 py-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
-          <span>
-            DượcLâmSàng · Hỗ trợ học tập thực hành Dược lâm sàng
-          </span>
+        <div className="mx-auto max-w-[1400px] px-4 py-3 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-500">
+          <span>DượcLâmSàng · Hỗ trợ học tập thực hành Dược lâm sàng</span>
           <span>
             Tích hợp dữ liệu chuẩn hóa NIH RxNorm &amp; OpenFDA Drug Labeling
           </span>

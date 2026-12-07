@@ -52,4 +52,4 @@ export const CLINICAL_CASE_PRESETS: ClinicalCasePreset[] = [
 ];
 
 export const MEDICAL_DISCLAIMER_TEXT =
-  "Cảnh báo miễn trừ trách nhiệm y khoa: Mọi kết quả phân tích tương tác thuốc trên hệ thống chỉ phục vụ mục đích học tập, nghiên cứu và tham khảo chuyên môn dành cho sinh viên Dược. Thông tin từ AI Agent và dữ liệu tham chiếu không thay thế cho chẩn đoán y khoa, quyết định kê đơn của bác sĩ hoặc đánh giá lâm sàng trực tiếp từ dược sĩ có chứng chỉ hành nghề. Tuyệt đối không tự ý thay đổi hoặc ngừng thuốc của người bệnh khi chưa có ý kiến chuyên môn.";
+  "Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.";

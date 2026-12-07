@@ -1,46 +1,29 @@
 export type InteractionSeverity = "Nghiêm trọng" | "Trung bình" | "Nhẹ";
 
-export interface ClinicalContextInput {
-  age?: string;
-  egfr?: string;
-  notes?: string;
-}
-
-export interface AnalyzedDrugItem {
-  inputName: string;
-  genericNameVi: string;
+export interface VerifiedDrugCitation {
+  name: string;
   genericNameEn: string;
-  rxcui: string;
-  pharmacologicalClass: string;
-  primaryIndication: string;
-  databaseMatched: boolean;
+  rxcui: string | null;
+  rxClass: string[];
+  fdaMatched: boolean;
   fdaSetId: string | null;
-  fdaInteractionsExcerpt: string | null;
-  fdaBoxedWarningExcerpt: string | null;
 }
 
-export interface DrugInteractionItem {
+export interface ChatMessage {
   id: string;
-  drugA: string;
-  drugB: string;
-  severity: InteractionSeverity;
-  mechanismType: string;
-  mechanismSummary: string;
-  clinicalConsequence: string;
-  managementRecommendation: string;
-  monitoringParameters: string[];
-  evidenceSource: string;
+  role: "user" | "assistant";
+  content: string;
+  timestamp: string;
+  verifiedDrugs?: VerifiedDrugCitation[];
+  databasesUsed?: string[];
 }
 
-export interface InteractionAnalysisResult {
-  analyzedAt: string;
-  inputCount: number;
-  normalizedDrugs: AnalyzedDrugItem[];
-  interactions: DrugInteractionItem[];
-  overallClinicalSummary: string;
-  teachingPointForStudent: string;
+export interface ChatTurnResponse {
+  sessionId: string;
+  reply: string;
+  modelUsed: string;
+  verifiedDrugs: VerifiedDrugCitation[];
   databasesUsed: string[];
-  disclaimer: string;
 }
 
 export interface DrugSearchHit {
@@ -61,6 +44,10 @@ export interface ClinicalCasePreset {
   title: string;
   specialty: string;
   medications: string;
-  context: ClinicalContextInput;
+  context: {
+    age?: string;
+    egfr?: string;
+    notes?: string;
+  };
   learningFocus: string;
 }

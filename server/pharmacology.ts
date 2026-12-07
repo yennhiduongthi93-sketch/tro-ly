@@ -1,6 +1,93 @@
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+import { type Chat, type Content, GoogleGenAI, ThinkingLevel } from "@google/genai";
 
-const MODEL_NAME = "gemini-4-hydrogen";
+const DEFAULT_ACTIVE_MODEL = "gemini-4-hydrogen";
+const FALLBACK_LITE_MODEL = "gemini-3.1-flash-lite";
+
+function resolveModelName(): string {
+  const envModel = process.env.GEMINI_MODEL?.trim();
+  if (!envModel) return DEFAULT_ACTIVE_MODEL;
+  const cleaned = envModel.replace(/^models\//, "");
+  if (
+    cleaned === "gemini-4.0-hydrogen" ||
+    cleaned === "gemini-2.5-flash" ||
+    cleaned === "gemini-1.5-flash" ||
+    cleaned === "gemini-1.5-pro" ||
+    cleaned === "gemini-2.0-flash"
+  ) {
+    return DEFAULT_ACTIVE_MODEL;
+  }
+  return cleaned;
+}
+
+const MODEL_NAME = resolveModelName();
+
+const CLINICAL_SYSTEM_PROMPT =
+  "Bạn là một Dược sĩ lâm sàng giàu kinh nghiệm tại Việt Nam. Nhiệm vụ của bạn là phân tích tương tác thuốc, phân loại rõ 3 mức độ (Nhẹ, Trung bình, Nghiêm trọng), giải thích cơ chế ngắn gọn bằng tiếng Việt dễ hiểu, đề xuất thời điểm uống thuốc hợp lý nếu có tương tác hấp thu. Nếu người dùng hỏi nội dung không liên quan đến y dược, hãy lịch sự từ chối. Luôn kết thúc bằng dòng cảnh báo: Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.";
+
+const MANDATORY_DISCLAIMER =
+  "Lưu ý: Thông tin chỉ mang tính chất tham khảo học thuật, không thay thế tư vấn của bác sĩ hoặc dược sĩ.";
+
+const VI_BRAND_TO_INN: Record<string, { en: string; vi: string; fda: string }> = {
+  paracetamol: { en: "Paracetamol", vi: "Paracetamol", fda: "Acetaminophen" },
+  acetaminophen: { en: "Acetaminophen", vi: "Paracetamol", fda: "Acetaminophen" },
+  panadol: { en: "Acetaminophen", vi: "Paracetamol", fda: "Acetaminophen" },
+  efferalgan: { en: "Acetaminophen", vi: "Paracetamol", fda: "Acetaminophen" },
+  hapacol: { en: "Acetaminophen", vi: "Paracetamol", fda: "Acetaminophen" },
+  plavix: { en: "Clopidogrel", vi: "Clopidogrel", fda: "Clopidogrel" },
+  lipitor: { en: "Atorvastatin", vi: "Atorvastatin", fda: "Atorvastatin" },
+  crestor: { en: "Rosuvastatin", vi: "Rosuvastatin", fda: "Rosuvastatin" },
+  glucophage: { en: "Metformin", vi: "Metformin", fda: "Metformin" },
+  concor: { en: "Bisoprolol", vi: "Bisoprolol", fda: "Bisoprolol" },
+  augmentin: { en: "Amoxicillin", vi: "Amoxicillin / Clavulanate", fda: "Amoxicillin" },
+  nexium: { en: "Esomeprazole", vi: "Esomeprazole", fda: "Esomeprazole" },
+  losec: { en: "Omeprazole", vi: "Omeprazole", fda: "Omeprazole" },
+  omeprazol: { en: "Omeprazole", vi: "Omeprazole", fda: "Omeprazole" },
+  amlodipin: { en: "Amlodipine", vi: "Amlodipine", fda: "Amlodipine" },
+  salbutamol: { en: "Albuterol", vi: "Salbutamol", fda: "Albuterol" },
+  warfarin: { en: "Warfarin", vi: "Warfarin", fda: "Warfarin" },
+  aspirin: { en: "Aspirin", vi: "Aspirin", fda: "Aspirin" },
+  clopidogrel: { en: "Clopidogrel", vi: "Clopidogrel", fda: "Clopidogrel" },
+  omeprazole: { en: "Omeprazole", vi: "Omeprazole", fda: "Omeprazole" },
+  pantoprazole: { en: "Pantoprazole", vi: "Pantoprazole", fda: "Pantoprazole" },
+  atorvastatin: { en: "Atorvastatin", vi: "Atorvastatin", fda: "Atorvastatin" },
+  clarithromycin: { en: "Clarithromycin", vi: "Clarithromycin", fda: "Clarithromycin" },
+  amlodipine: { en: "Amlodipine", vi: "Amlodipine", fda: "Amlodipine" },
+  enalapril: { en: "Enalapril", vi: "Enalapril", fda: "Enalapril" },
+  lisinopril: { en: "Lisinopril", vi: "Lisinopril", fda: "Lisinopril" },
+  losartan: { en: "Losartan", vi: "Losartan", fda: "Losartan" },
+  furosemide: { en: "Furosemide", vi: "Furosemide", fda: "Furosemide" },
+  ibuprofen: { en: "Ibuprofen", vi: "Ibuprofen", fda: "Ibuprofen" },
+  spironolactone: { en: "Spironolactone", vi: "Spironolactone", fda: "Spironolactone" },
+  sertraline: { en: "Sertraline", vi: "Sertraline", fda: "Sertraline" },
+  tramadol: { en: "Tramadol", vi: "Tramadol", fda: "Tramadol" },
+  linezolid: { en: "Linezolid", vi: "Linezolid", fda: "Linezolid" },
+  metformin: { en: "Metformin", vi: "Metformin", fda: "Metformin" },
+  amiodarone: { en: "Amiodarone", vi: "Amiodarone", fda: "Amiodarone" },
+  ciprofloxacin: { en: "Ciprofloxacin", vi: "Ciprofloxacin", fda: "Ciprofloxacin" },
+  levofloxacin: { en: "Levofloxacin", vi: "Levofloxacin", fda: "Levofloxacin" },
+  azithromycin: { en: "Azithromycin", vi: "Azithromycin", fda: "Azithromycin" },
+  simvastatin: { en: "Simvastatin", vi: "Simvastatin", fda: "Simvastatin" },
+  digoxin: { en: "Digoxin", vi: "Digoxin", fda: "Digoxin" },
+  fluconazole: { en: "Fluconazole", vi: "Fluconazole", fda: "Fluconazole" },
+  diclofenac: { en: "Diclofenac", vi: "Diclofenac", fda: "Diclofenac" },
+  celecoxib: { en: "Celecoxib", vi: "Celecoxib", fda: "Celecoxib" },
+  meloxicam: { en: "Meloxicam", vi: "Meloxicam", fda: "Meloxicam" },
+  prednisolone: { en: "Prednisolone", vi: "Prednisolone", fda: "Prednisolone" },
+  methylprednisolone: { en: "Methylprednisolone", vi: "Methylprednisolone", fda: "Methylprednisolone" },
+  insulin: { en: "Insulin", vi: "Insulin", fda: "Insulin" },
+  glimepiride: { en: "Glimepiride", vi: "Glimepiride", fda: "Glimepiride" },
+  bisoprolol: { en: "Bisoprolol", vi: "Bisoprolol", fda: "Bisoprolol" },
+  metoprolol: { en: "Metoprolol", vi: "Metoprolol", fda: "Metoprolol" },
+  carbamazepine: { en: "Carbamazepine", vi: "Carbamazepine", fda: "Carbamazepine" },
+  phenytoin: { en: "Phenytoin", vi: "Phenytoin", fda: "Phenytoin" },
+  rifampin: { en: "Rifampin", vi: "Rifampicin", fda: "Rifampin" },
+  rifampicin: { en: "Rifampin", vi: "Rifampicin", fda: "Rifampin" },
+  ketoconazole: { en: "Ketoconazole", vi: "Ketoconazole", fda: "Ketoconazole" },
+  levothyroxine: { en: "Levothyroxine", vi: "Levothyroxine", fda: "Levothyroxine" },
+};
+
+const DRUG_SUFFIX_REGEX =
+  /\b([a-zA-Z]{4,}(?:statin|prazole|pril|sartan|dipine|olol|mycin|floxacin|cillin|cef|conazole|vir|pine|pam|lam|tidine|setron|profen|coxib|glitazone|gliptin|formin|parin|xaban|grel|thiazide|semide|phylline|triptyline|oxetine|traline|adol|zepam|zolam|mide|zine|done|sone|lone))\b/gi;
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -17,6 +104,19 @@ function getGeminiClient(): GoogleGenAI {
       },
     },
   });
+}
+
+function buildChatConfig(modelName: string) {
+  if (modelName.startsWith("gemini-4-")) {
+    return {
+      systemInstruction: CLINICAL_SYSTEM_PROMPT,
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+    };
+  }
+  return {
+    systemInstruction: CLINICAL_SYSTEM_PROMPT,
+    temperature: 0.2,
+  };
 }
 
 export interface NormalizedInputDrug {
@@ -54,50 +154,59 @@ export interface DrugSearchHit {
   pharmacologyExcerpt: string | null;
 }
 
-export interface ClinicalContextInput {
-  age?: string;
-  egfr?: string;
-  notes?: string;
+export interface ClientHistoryMessage {
+  role: "user" | "assistant";
+  content: string;
 }
 
-export interface AnalyzedDrugItem {
-  inputName: string;
-  genericNameVi: string;
+export interface VerifiedDrugCitation {
+  name: string;
   genericNameEn: string;
-  rxcui: string;
-  pharmacologicalClass: string;
-  primaryIndication: string;
-  databaseMatched: boolean;
+  rxcui: string | null;
+  rxClass: string[];
+  fdaMatched: boolean;
   fdaSetId: string | null;
-  fdaInteractionsExcerpt: string | null;
-  fdaBoxedWarningExcerpt: string | null;
 }
 
-export interface DrugInteractionItem {
-  id: string;
-  drugA: string;
-  drugB: string;
-  severity: "Nghiêm trọng" | "Trung bình" | "Nhẹ";
-  mechanismType: string;
-  mechanismSummary: string;
-  clinicalConsequence: string;
-  managementRecommendation: string;
-  monitoringParameters: string[];
-  evidenceSource: string;
-}
-
-export interface InteractionAnalysisResult {
-  analyzedAt: string;
-  inputCount: number;
-  normalizedDrugs: AnalyzedDrugItem[];
-  interactions: DrugInteractionItem[];
-  overallClinicalSummary: string;
-  teachingPointForStudent: string;
+export interface ChatTurnResult {
+  sessionId: string;
+  reply: string;
+  modelUsed: string;
+  verifiedDrugs: VerifiedDrugCitation[];
   databasesUsed: string[];
-  disclaimer: string;
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response> {
+interface ChatSessionEntry {
+  chat: Chat;
+  modelUsed: string;
+  updatedAt: number;
+}
+
+const chatSessions = new Map<string, ChatSessionEntry>();
+const SESSION_TTL_MS = 2 * 60 * 60 * 1000;
+const MAX_SESSIONS = 100;
+
+function cleanupExpiredSessions() {
+  const now = Date.now();
+  for (const [id, entry] of chatSessions.entries()) {
+    if (now - entry.updatedAt > SESSION_TTL_MS) {
+      chatSessions.delete(id);
+    }
+  }
+  while (chatSessions.size > MAX_SESSIONS) {
+    const oldestKey = chatSessions.keys().next().value;
+    if (!oldestKey) break;
+    chatSessions.delete(oldestKey);
+  }
+}
+
+export function resetChatSession(sessionId: string) {
+  if (sessionId) {
+    chatSessions.delete(sessionId);
+  }
+}
+
+async function fetchWithTimeout(url: string, timeoutMs = 4500): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -112,7 +221,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 6000): Promise<Response
   }
 }
 
-function truncateText(text: string | undefined | null, maxLen = 1400): string | null {
+function truncateText(text: string | undefined | null, maxLen = 1100): string | null {
   if (!text) return null;
   const cleaned = text.replace(/\s+/g, " ").trim();
   if (!cleaned) return null;
@@ -120,7 +229,9 @@ function truncateText(text: string | undefined | null, maxLen = 1400): string | 
   return `${cleaned.slice(0, maxLen).trim()}...`;
 }
 
-async function fetchRxNormInfo(drugName: string): Promise<{ rxcui: string | null; rxClass: string[] }> {
+async function fetchRxNormInfo(
+  drugName: string
+): Promise<{ rxcui: string | null; rxClass: string[] }> {
   try {
     const encoded = encodeURIComponent(drugName.trim());
     let rxcui: string | null = null;
@@ -221,7 +332,7 @@ async function fetchOpenFdaLabel(
       );
       const res = await fetchWithTimeout(
         `https://api.fda.gov/drug/label.json?search=${query}&limit=1`,
-        6500
+        4500
       );
       if (!res.ok) continue;
 
@@ -234,10 +345,10 @@ async function fetchOpenFdaLabel(
         brandNames: item.openfda?.brand_name?.slice(0, 4) ?? [],
         epcClasses: item.openfda?.pharm_class_epc?.slice(0, 3) ?? [],
         rxcui: item.openfda?.rxcui?.[0] ?? null,
-        drugInteractions: truncateText(item.drug_interactions?.[0], 1800),
-        boxedWarning: truncateText(item.boxed_warning?.[0], 800),
-        contraindications: truncateText(item.contraindications?.[0], 800),
-        clinicalPharmacology: truncateText(item.clinical_pharmacology?.[0], 900),
+        drugInteractions: truncateText(item.drug_interactions?.[0], 1300),
+        boxedWarning: truncateText(item.boxed_warning?.[0], 500),
+        contraindications: truncateText(item.contraindications?.[0], 500),
+        clinicalPharmacology: truncateText(item.clinical_pharmacology?.[0], 600),
       };
     } catch {
       // Continue to fallback candidate
@@ -256,53 +367,38 @@ async function fetchOpenFdaLabel(
   };
 }
 
-async function normalizeMedicationList(rawText: string): Promise<NormalizedInputDrug[]> {
-  const ai = getGeminiClient();
+function extractDrugsLocally(rawText: string): NormalizedInputDrug[] {
+  const found = new Map<string, NormalizedInputDrug>();
+  const lowerText = rawText.toLowerCase();
 
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
-    contents: `Phân tách và chuẩn hóa danh sách thuốc sau thành từng hoạt chất đơn lẻ (nếu là thuốc phối hợp như Augmentin thì tách hoặc ghi rõ hoạt chất chính, chuyển tên biệt dược hoặc tên tiếng Việt sang tên gốc chuẩn quốc tế INN/USAN để tra cứu RxNorm và OpenFDA).
+  for (const [key, mapped] of Object.entries(VI_BRAND_TO_INN)) {
+    const regex = new RegExp(`\\b${key}\\b`, "i");
+    if (regex.test(lowerText) && !found.has(mapped.fda.toLowerCase())) {
+      found.set(mapped.fda.toLowerCase(), {
+        inputName: key,
+        genericNameEn: mapped.en,
+        genericNameVi: mapped.vi,
+        fdaSearchTerm: mapped.fda,
+      });
+    }
+  }
 
-Danh sách thuốc đầu vào:
-"""
-${rawText}
-"""`,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction:
-        "Bạn là hệ thống chuẩn hóa danh mục thuốc lâm sàng. Hãy tách từng thuốc trong văn bản đầu vào, chuyển biệt dược/tên tiếng Việt về hoạt chất quốc tế (ví dụ: Paracetamol -> Acetaminophen cho fdaSearchTerm nhưng genericNameVi vẫn là Paracetamol; Plavix -> Clopidogrel; Lipitor -> Atorvastatin; Glucophage -> Metformin; Concor -> Bisoprolol; Augmentin -> Amoxicillin + Clavulanate).",
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            inputName: {
-              type: Type.STRING,
-              description: "Tên thuốc gốc người dùng đã nhập (giữ nguyên liều nếu có).",
-            },
-            genericNameEn: {
-              type: Type.STRING,
-              description: "Tên hoạt chất chuẩn quốc tế INN bằng tiếng Anh.",
-            },
-            genericNameVi: {
-              type: Type.STRING,
-              description: "Tên hoạt chất chuẩn theo Dược thư Việt Nam.",
-            },
-            fdaSearchTerm: {
-              type: Type.STRING,
-              description:
-                "Tên hoạt chất chuẩn USAN để tra cứu chính xác trên OpenFDA/RxNorm (ví dụ Acetaminophen thay vì Paracetamol).",
-            },
-          },
-          required: ["inputName", "genericNameEn", "genericNameVi", "fdaSearchTerm"],
-        },
-      },
-    },
-  });
+  const suffixMatches = rawText.match(DRUG_SUFFIX_REGEX) ?? [];
+  for (const rawWord of suffixMatches) {
+    const lower = rawWord.toLowerCase();
+    if (lower === "vitamin" || lower === "protein") continue;
+    if (!found.has(lower)) {
+      const cap = rawWord.charAt(0).toUpperCase() + rawWord.slice(1).toLowerCase();
+      found.set(lower, {
+        inputName: rawWord,
+        genericNameEn: cap,
+        genericNameVi: cap,
+        fdaSearchTerm: cap,
+      });
+    }
+  }
 
-  const parsed = JSON.parse((response.text ?? "[]").trim()) as NormalizedInputDrug[];
-  return parsed.slice(0, 15);
+  return Array.from(found.values()).slice(0, 8);
 }
 
 async function queryDatabasesForDrugs(
@@ -317,7 +413,7 @@ async function queryDatabasesForDrugs(
 
       const mergedClasses = Array.from(
         new Set([...rxInfo.rxClass, ...fdaInfo.epcClasses])
-      ).slice(0, 4);
+      ).slice(0, 3);
 
       const resolvedRxcui = rxInfo.rxcui ?? fdaInfo.rxcui;
       const sources: string[] = [];
@@ -346,241 +442,181 @@ async function queryDatabasesForDrugs(
   );
 }
 
-export async function analyzeDrugInteractions(
-  medicationInput: string,
-  context?: ClinicalContextInput
-): Promise<InteractionAnalysisResult> {
-  const normalizedInputDrugs = await normalizeMedicationList(medicationInput);
+function toGeminiContents(history?: ClientHistoryMessage[]): Content[] | undefined {
+  if (!history || history.length === 0) return undefined;
+  return history.map((msg) => ({
+    role: msg.role === "assistant" ? "model" : "user",
+    parts: [{ text: msg.content }],
+  }));
+}
 
-  if (normalizedInputDrugs.length === 0) {
-    throw new Error(
-      "Không nhận diện được tên thuốc hợp lệ trong danh sách. Vui lòng nhập ít nhất 1–2 hoạt chất hoặc biệt dược."
-    );
+function getOrCreateChatSession(
+  sessionId: string,
+  modelName: string,
+  clientHistory?: ClientHistoryMessage[]
+): Chat {
+  cleanupExpiredSessions();
+  const existing = chatSessions.get(sessionId);
+  if (existing && existing.modelUsed === modelName) {
+    existing.updatedAt = Date.now();
+    return existing.chat;
   }
 
-  const dbRecords = await queryDatabasesForDrugs(normalizedInputDrugs);
-
-  const evidencePayload = dbRecords.map((rec) => ({
-    inputName: rec.inputName,
-    genericNameEn: rec.genericNameEn,
-    genericNameVi: rec.genericNameVi,
-    rxcui: rec.rxcui,
-    classes: rec.rxClass,
-    fdaDrugInteractions: rec.fdaDrugInteractionsExcerpt,
-    fdaBoxedWarning: rec.fdaBoxedWarningExcerpt,
-    fdaContraindications: rec.fdaContraindicationsExcerpt,
-    fdaPharmacology: rec.fdaPharmacologyExcerpt,
-    verifiedSources: rec.sources,
-  }));
-
-  const contextLines: string[] = [];
-  if (context?.age?.trim()) contextLines.push(`- Tuổi bệnh nhân: ${context.age.trim()}`);
-  if (context?.egfr?.trim())
-    contextLines.push(`- Chức năng thận (eGFR / CrCl): ${context.egfr.trim()}`);
-  if (context?.notes?.trim())
-    contextLines.push(`- Bối cảnh lâm sàng bổ sung: ${context.notes.trim()}`);
-
   const ai = getGeminiClient();
-
-  const prompt = `Bạn là Dược sĩ Lâm sàng cao cấp đang hướng dẫn sinh viên Dược thực hành thẩm định đơn thuốc.
-Hãy phân tích toàn bộ các tương tác thuốc tiềm ẩn (bao gồm tương tác dược động học, dược lực học, tương tác cộng gộp nhiều thuốc trên cùng cơ quan đích như xuất huyết, kéo dài QTc, tăng kali máu, độc tính thận) giữa các thuốc sau:
-
-${contextLines.length > 0 ? `Thông tin bệnh nhân:\n${contextLines.join("\n")}\n\n` : ""}Dữ liệu chuẩn hóa và chuyên luận trích xuất từ NIH RxNorm & OpenFDA Drug Label API:
-${JSON.stringify(evidencePayload, null, 2)}
-
-Yêu cầu chuyên môn:
-1. Kiểm tra chéo từng cặp thuốc trong danh sách (nếu chỉ có 1 thuốc thì trả mảng interactions rỗng và nêu rõ cần tối thiểu 2 thuốc để đối chiếu tương tác cặp, đồng thời vẫn tóm tắt lưu ý sử dụng thuốc đó).
-2. Phân loại mức độ nghiêm trọng CHÍNH XÁC theo 3 cấp:
-   - "Nghiêm trọng": Chống chỉ định hoặc tương tác nguy hiểm đe dọa tính mạng/tổn thương cơ quan nặng, cần tránh phối hợp hoặc thay thế thuốc ngay.
-   - "Trung bình": Có ý nghĩa lâm sàng rõ rệt, cần theo dõi sát chỉ số cận lâm sàng, điều chỉnh liều hoặc giãn cách thời gian dùng.
-   - "Nhẹ": Tương tác ít có ý nghĩa lâm sàng hoặc nguy cơ thấp, chủ yếu lưu ý theo dõi triệu chứng thông thường.
-3. Giải thích cơ chế ngắn gọn, súc tích, chuẩn thuật ngữ Dược lý học (CYP450, P-gp, OATP1B1, cạnh tranh gắn protein huyết tương, ức chế COX-1 niêm mạc dạ dày, hiệp đồng ức chế kết tập tiểu cầu, kéo dài khoảng QT, tăng kali máu qua trục RAAS...).
-4. Đề xuất hướng xử trí thực tế cho sinh viên Dược và các thông số cần theo dõi.
-5. Luôn trích dẫn nguồn đối chiếu phù hợp (ví dụ: OpenFDA Drug Label, NIH RxNorm, Dược thư Quốc gia Việt Nam, Lexicomp / Stockley's Drug Interactions).
-6. Viết toàn bộ nội dung kết quả bằng tiếng Việt chuyên ngành Dược rõ ràng, mạch lạc.`;
-
-  const response = await ai.models.generateContent({
-    model: MODEL_NAME,
-    contents: prompt,
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-      systemInstruction:
-        "Bạn là AI Agent Dược sĩ Lâm sàng hỗ trợ đào tạo sinh viên Dược. Luôn đảm bảo chính xác về dược lý học, không bịa đặt dữ liệu RxCUI ngoài dữ liệu cung cấp, phân loại nghiêm ngặt mức độ nghiêm trọng (Nhẹ, Trung bình, Nghiêm trọng) và luôn đính kèm cảnh báo miễn trừ trách nhiệm y khoa.",
-      responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          normalizedDrugs: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                inputName: { type: Type.STRING },
-                genericNameVi: { type: Type.STRING },
-                genericNameEn: { type: Type.STRING },
-                pharmacologicalClass: {
-                  type: Type.STRING,
-                  description: "Nhóm dược lý chính bằng tiếng Việt.",
-                },
-                primaryIndication: {
-                  type: Type.STRING,
-                  description: "Chỉ định điều trị chính ngắn gọn.",
-                },
-              },
-              required: [
-                "inputName",
-                "genericNameVi",
-                "genericNameEn",
-                "pharmacologicalClass",
-                "primaryIndication",
-              ],
-            },
-          },
-          interactions: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                drugA: { type: Type.STRING },
-                drugB: { type: Type.STRING },
-                severity: {
-                  type: Type.STRING,
-                  description: 'Chỉ được phép là "Nghiêm trọng", "Trung bình", hoặc "Nhẹ".',
-                },
-                mechanismType: {
-                  type: Type.STRING,
-                  description: 'Ví dụ: "Dược động học (PK)", "Dược lực học (PD)", hoặc "PK & PD phối hợp".',
-                },
-                mechanismSummary: {
-                  type: Type.STRING,
-                  description: "Giải thích cơ chế dược lý ngắn gọn trong 1–3 câu.",
-                },
-                clinicalConsequence: {
-                  type: Type.STRING,
-                  description: "Hậu quả lâm sàng tiềm ẩn trên người bệnh.",
-                },
-                managementRecommendation: {
-                  type: Type.STRING,
-                  description: "Hướng xử trí lâm sàng đề xuất cho dược sĩ.",
-                },
-                monitoringParameters: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                  description: "Các chỉ số hoặc dấu hiệu cần theo dõi.",
-                },
-                evidenceSource: {
-                  type: Type.STRING,
-                  description: "Nguồn cơ sở dữ liệu dược lý tham chiếu.",
-                },
-              },
-              required: [
-                "drugA",
-                "drugB",
-                "severity",
-                "mechanismType",
-                "mechanismSummary",
-                "clinicalConsequence",
-                "managementRecommendation",
-                "monitoringParameters",
-                "evidenceSource",
-              ],
-            },
-          },
-          overallClinicalSummary: {
-            type: Type.STRING,
-            description: "Nhận định tổng quan của dược sĩ lâm sàng về đơn thuốc.",
-          },
-          teachingPointForStudent: {
-            type: Type.STRING,
-            description: "Điểm nhấn kiến thức lâm sàng cốt lõi dành cho sinh viên Dược.",
-          },
-        },
-        required: [
-          "normalizedDrugs",
-          "interactions",
-          "overallClinicalSummary",
-          "teachingPointForStudent",
-        ],
-      },
-    },
+  const chat = ai.chats.create({
+    model: modelName,
+    history: toGeminiContents(clientHistory),
+    config: buildChatConfig(modelName),
   });
 
-  const aiParsed = JSON.parse((response.text ?? "{}").trim()) as {
-    normalizedDrugs?: Array<{
-      inputName: string;
-      genericNameVi: string;
-      genericNameEn: string;
-      pharmacologicalClass: string;
-      primaryIndication: string;
-    }>;
-    interactions?: Array<Omit<DrugInteractionItem, "id">>;
-    overallClinicalSummary?: string;
-    teachingPointForStudent?: string;
-  };
-
-  const mergedDrugs: AnalyzedDrugItem[] = dbRecords.map((dbRec, idx) => {
-    const aiDrug = aiParsed.normalizedDrugs?.[idx];
-    return {
-      inputName: dbRec.inputName,
-      genericNameVi: aiDrug?.genericNameVi ?? dbRec.genericNameVi,
-      genericNameEn: aiDrug?.genericNameEn ?? dbRec.genericNameEn,
-      rxcui: dbRec.rxcui ?? "Chưa ánh xạ",
-      pharmacologicalClass:
-        aiDrug?.pharmacologicalClass ??
-        (dbRec.rxClass.join(", ") || "Đang phân loại"),
-      primaryIndication: aiDrug?.primaryIndication ?? "Theo chỉ định lâm sàng",
-      databaseMatched: dbRec.sources.length > 0,
-      fdaSetId: dbRec.fdaSetId,
-      fdaInteractionsExcerpt: dbRec.fdaDrugInteractionsExcerpt,
-      fdaBoxedWarningExcerpt: dbRec.fdaBoxedWarningExcerpt,
-    };
+  chatSessions.set(sessionId, {
+    chat,
+    modelUsed: modelName,
+    updatedAt: Date.now(),
   });
 
-  const severityOrder: Record<string, number> = {
-    "Nghiêm trọng": 0,
-    "Trung bình": 1,
-    "Nhẹ": 2,
-  };
+  return chat;
+}
 
-  const normalizedInteractions: DrugInteractionItem[] = (
-    aiParsed.interactions ?? []
-  )
-    .map((item, idx) => {
-      const normalizedSeverity: "Nghiêm trọng" | "Trung bình" | "Nhẹ" =
-        item.severity === "Nghiêm trọng" ||
-        item.severity === "Trung bình" ||
-        item.severity === "Nhẹ"
-          ? item.severity
-          : "Trung bình";
+function isTransientHighDemandError(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase();
+  return (
+    lower.includes("503") ||
+    lower.includes("unavailable") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded")
+  );
+}
 
-      return {
-        ...item,
-        severity: normalizedSeverity,
-        id: `ddi-${idx + 1}`,
-      };
-    })
-    .sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+function isModelNotFoundError(errMsg: string): boolean {
+  const lower = errMsg.toLowerCase();
+  return lower.includes("404") || lower.includes("not_found");
+}
 
-  const usedDbSet = new Set<string>([
-    "NIH RxNorm / RxClass (NLM)",
-    "OpenFDA Drug Labeling (SPL)",
-    "Dược thư Quốc gia & Tài liệu Dược lâm sàng",
-  ]);
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export async function sendChatTurn(
+  sessionId: string,
+  userMessage: string,
+  clientHistory?: ClientHistoryMessage[]
+): Promise<ChatTurnResult> {
+  const cleanMessage = userMessage.trim();
+  if (!cleanMessage) {
+    throw new Error("Vui lòng nhập câu hỏi hoặc danh sách thuốc trước khi gửi.");
+  }
+
+  // Extract drug entities locally in 0ms (no extra Gemini call) & enrich with live RxNorm/OpenFDA
+  const extractedDrugs = extractDrugsLocally(cleanMessage);
+  const dbRecords =
+    extractedDrugs.length > 0
+      ? await queryDatabasesForDrugs(extractedDrugs)
+      : [];
+
+  const verifiedDrugs: VerifiedDrugCitation[] = dbRecords
+    .filter((rec) => Boolean(rec.rxcui || rec.fdaSetId || rec.fdaDrugInteractionsExcerpt))
+    .map((rec) => ({
+      name: rec.genericNameVi || rec.inputName,
+      genericNameEn: rec.genericNameEn,
+      rxcui: rec.rxcui,
+      rxClass: rec.rxClass,
+      fdaMatched: Boolean(rec.fdaSetId || rec.fdaDrugInteractionsExcerpt),
+      fdaSetId: rec.fdaSetId,
+    }));
+
+  const dbEvidenceBlock =
+    verifiedDrugs.length > 0
+      ? `\n\n[Dữ liệu tham chiếu từ NIH RxNorm & OpenFDA Drug Labeling cho các thuốc vừa nhắc tới:\n${JSON.stringify(
+          dbRecords
+            .filter((rec) => Boolean(rec.rxcui || rec.fdaDrugInteractionsExcerpt))
+            .map((rec) => ({
+              drug: rec.genericNameVi,
+              genericEn: rec.genericNameEn,
+              rxcui: rec.rxcui,
+              classes: rec.rxClass,
+              fdaBoxedWarning: rec.fdaBoxedWarningExcerpt,
+              fdaDrugInteractions: rec.fdaDrugInteractionsExcerpt,
+            })),
+          null,
+          2
+        )}\n]`
+      : "";
+
+  const promptForTurn = `Tin nhắn của sinh viên Dược / người dùng:
+"${cleanMessage}"${dbEvidenceBlock}
+
+Yêu cầu trình bày:
+- Nếu câu hỏi liên quan đến phân tích tương tác thuốc hoặc phác đồ thuốc: trình bày kết quả dưới dạng **bảng tóm tắt Markdown** (Cặp thuốc | Mức độ | Cơ chế ngắn gọn | Thời điểm uống / Xử trí) kèm **gạch đầu dòng rõ ràng** bên dưới.
+- Nếu là câu hỏi tiếp nối theo ngữ cảnh phiên hiện tại (ví dụ: thời điểm uống thuốc, thực phẩm cần kiêng, thông số theo dõi...): trả lời trực tiếp dựa trên các thuốc đã trao đổi trước đó trong phiên với gạch đầu dòng rõ ràng, dễ hiểu.
+- Nếu câu hỏi không liên quan đến lĩnh vực y dược: lịch sự từ chối theo đúng vai trò Dược sĩ lâm sàng.
+- Luôn kết thúc bằng đúng dòng cảnh báo: "${MANDATORY_DISCLAIMER}"`;
+
+  const candidateModels = Array.from(
+    new Set([MODEL_NAME, DEFAULT_ACTIVE_MODEL, FALLBACK_LITE_MODEL])
+  );
+
+  let responseText = "";
+  let modelUsed = MODEL_NAME;
+  let lastError: unknown = null;
+
+  for (const candidateModel of candidateModels) {
+    const maxAttempts = candidateModel === candidateModels[0] ? 2 : 1;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const chat = getOrCreateChatSession(sessionId, candidateModel, clientHistory);
+        const res = await chat.sendMessage({ message: promptForTurn });
+        responseText = (res.text ?? "").trim();
+        modelUsed = candidateModel;
+        lastError = null;
+        break;
+      } catch (err) {
+        lastError = err;
+        const msg = err instanceof Error ? err.message : String(err);
+
+        if (isModelNotFoundError(msg)) {
+          break;
+        }
+
+        if (isTransientHighDemandError(msg)) {
+          if (attempt < maxAttempts - 1) {
+            const backoffMs = 2000 + Math.floor(Math.random() * 500);
+            await sleep(backoffMs);
+            continue;
+          }
+          break;
+        }
+
+        throw err;
+      }
+    }
+
+    if (responseText) break;
+  }
+
+  if (!responseText) {
+    if (lastError) throw lastError;
+    throw new Error("Hệ thống AI hiện đang quá tải tạm thời. Vui lòng thử lại sau vài giây.");
+  }
+
+  const finalReply = responseText.includes(MANDATORY_DISCLAIMER)
+    ? responseText
+    : `${responseText}\n\n${MANDATORY_DISCLAIMER}`.trim();
+
+  const entry = chatSessions.get(sessionId);
+  if (entry) {
+    entry.updatedAt = Date.now();
+  }
 
   return {
-    analyzedAt: new Date().toISOString(),
-    inputCount: mergedDrugs.length,
-    normalizedDrugs: mergedDrugs,
-    interactions: normalizedInteractions,
-    overallClinicalSummary:
-      aiParsed.overallClinicalSummary ??
-      "Đã hoàn tất đối chiếu tương tác thuốc trên danh mục hoạt chất đã nhập.",
-    teachingPointForStudent:
-      aiParsed.teachingPointForStudent ??
-      "Luôn đối chiếu đồng thời cơ chế dược động học (CYP450, P-gp) và dược lực học hiệp đồng khi đánh giá đơn thuốc đa trị liệu.",
-    databasesUsed: Array.from(usedDbSet),
-    disclaimer:
-      "Cảnh báo miễn trừ trách nhiệm y khoa: Kết quả phân tích chỉ phục vụ mục đích học tập, nghiên cứu và tham khảo chuyên môn dành cho sinh viên Dược; không thay thế cho chẩn đoán y khoa, quyết định kê đơn của bác sĩ hoặc đánh giá lâm sàng trực tiếp của dược sĩ có chứng chỉ hành nghề. Mọi thay đổi phác đồ điều trị của người bệnh cần được bác sĩ điều trị xem xét và phê duyệt.",
+    sessionId,
+    reply: finalReply,
+    modelUsed,
+    verifiedDrugs,
+    databasesUsed:
+      verifiedDrugs.length > 0
+        ? ["NIH RxNorm / RxClass", "OpenFDA Drug Labeling (SPL)"]
+        : [],
   };
 }
 
@@ -590,22 +626,26 @@ export async function lookupSingleDrugInDatabases(query: string): Promise<DrugSe
     throw new Error("Vui lòng nhập tên hoạt chất hoặc biệt dược để tra cứu.");
   }
 
-  let searchEn = trimmed;
-  try {
-    const ai = getGeminiClient();
-    const res = await ai.models.generateContent({
-      model: MODEL_NAME,
-      contents: `Chuyển tên thuốc "${trimmed}" thành 1 tên hoạt chất chuẩn USAN/INN tiếng Anh duy nhất để tra cứu OpenFDA/RxNorm (ví dụ: Paracetamol -> Acetaminophen, Panadol -> Acetaminophen, Plavix -> Clopidogrel). Chỉ trả về đúng 1 tên hoạt chất tiếng Anh, không giải thích.`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      },
-    });
-    const candidate = (res.text ?? "").trim().replace(/["'.\n]/g, "");
-    if (candidate && candidate.length < 60) {
-      searchEn = candidate;
+  const mapped = VI_BRAND_TO_INN[trimmed.toLowerCase()];
+  let searchEn = mapped ? mapped.fda : trimmed;
+
+  if (!mapped) {
+    try {
+      const ai = getGeminiClient();
+      const res = await ai.models.generateContent({
+        model: MODEL_NAME,
+        contents: `Chuyển tên thuốc "${trimmed}" thành 1 tên hoạt chất chuẩn USAN/INN tiếng Anh duy nhất để tra cứu OpenFDA/RxNorm (ví dụ: Paracetamol -> Acetaminophen, Panadol -> Acetaminophen, Plavix -> Clopidogrel). Chỉ trả về đúng 1 tên hoạt chất tiếng Anh, không giải thích.`,
+        config: MODEL_NAME.startsWith("gemini-4-")
+          ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+          : { temperature: 0.2 },
+      });
+      const candidate = (res.text ?? "").trim().replace(/["'.\n]/g, "");
+      if (candidate && candidate.length < 60) {
+        searchEn = candidate;
+      }
+    } catch {
+      // Fallback to raw query if normalization fails
     }
-  } catch {
-    // Fallback to raw query if normalization fails
   }
 
   const [rxInfo, fdaInfo] = await Promise.all([

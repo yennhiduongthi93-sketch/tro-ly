@@ -4,9 +4,10 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { createServer as createViteServer } from "vite";
 import {
-  analyzeDrugInteractions,
   lookupSingleDrugInDatabases,
-  type ClinicalContextInput,
+  resetChatSession,
+  sendChatTurn,
+  type ClientHistoryMessage,
 } from "./server/pharmacology.ts";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -22,43 +23,93 @@ async function startServer() {
     res.json({ status: "ok" });
   });
 
-  app.post("/api/interactions/analyze", async (req, res) => {
+  app.post("/api/chat/message", async (req, res) => {
     try {
-      const { medications, context } = req.body as {
-        medications?: unknown;
-        context?: ClinicalContextInput;
+      const { sessionId, message, history } = req.body as {
+        sessionId?: unknown;
+        message?: unknown;
+        history?: unknown;
       };
 
-      if (typeof medications !== "string" || medications.trim().length < 2) {
+      if (typeof sessionId !== "string" || !sessionId.trim()) {
+        res.status(400).json({ error: "Thiếu mã phiên hội thoại hợp lệ." });
+        return;
+      }
+
+      if (typeof message !== "string" || !message.trim()) {
         res.status(400).json({
-          error: "Vui lòng nhập danh sách thuốc hợp lệ trước khi nhấn Phân tích.",
+          error: "Vui lòng nhập câu hỏi hoặc danh sách thuốc trước khi gửi.",
         });
         return;
       }
 
-      if (medications.length > 3000) {
+      if (message.length > 3000) {
         res.status(400).json({
-          error: "Danh sách thuốc vượt quá độ dài tối đa cho phép (3000 ký tự).",
+          error: "Nội dung tin nhắn vượt quá giới hạn tối đa (3000 ký tự).",
         });
         return;
       }
 
-      const result = await analyzeDrugInteractions(medications, context);
+      const safeHistory: ClientHistoryMessage[] | undefined = Array.isArray(history)
+        ? history
+            .filter(
+              (item): item is ClientHistoryMessage =>
+                typeof item === "object" &&
+                item !== null &&
+                ((item as ClientHistoryMessage).role === "user" ||
+                  (item as ClientHistoryMessage).role === "assistant") &&
+                typeof (item as ClientHistoryMessage).content === "string"
+            )
+            .slice(-24)
+        : undefined;
+
+      const result = await sendChatTurn(sessionId.trim(), message, safeHistory);
       res.json(result);
     } catch (err) {
-      const message =
+      const rawMessage =
         err instanceof Error
           ? err.message
-          : "Không thể hoàn tất phân tích tương tác thuốc. Vui lòng thử lại.";
-      const lower = message.toLowerCase();
-      const status =
-        lower.includes("api_key") || lower.includes("permission_denied")
-          ? 403
-          : lower.includes("resource_exhausted") || lower.includes("429")
-          ? 429
-          : 500;
-      res.status(status).json({ error: message });
+          : "Không thể kết nối với Dược sĩ AI. Vui lòng thử lại.";
+      const lower = rawMessage.toLowerCase();
+
+      if (lower.includes("api_key") || lower.includes("permission_denied")) {
+        res.status(403).json({
+          error:
+            "Khóa API Gemini chưa hợp lệ hoặc chưa được cấp quyền. Vui lòng kiểm tra mục Settings > Secrets.",
+        });
+        return;
+      }
+
+      if (
+        lower.includes("503") ||
+        lower.includes("unavailable") ||
+        lower.includes("high demand")
+      ) {
+        res.status(503).json({
+          error:
+            "Máy chủ AI hiện đang quá tải tạm thời do lưu lượng truy cập cao. Vui lòng nhấn Thử gửi lại sau vài giây.",
+        });
+        return;
+      }
+
+      if (lower.includes("resource_exhausted") || lower.includes("429")) {
+        res.status(429).json({
+          error:
+            "Hệ thống đã vượt quá giới hạn lượt gọi tạm thời. Vui lòng đợi ít giây rồi thử lại.",
+        });
+        return;
+      }
+
+      res.status(500).json({ error: rawMessage });
     }
+  });
+
+  app.post("/api/chat/reset", (req, res) => {
+    const { sessionId } = req.body as { sessionId?: unknown };
+    if (typeof sessionId === "string" && sessionId.trim()) {
+      resetChatSession(sessionId.trim());
+    }
+    res.json({ ok: true });
   });
 
   app.get("/api/drugs/lookup", async (req, res) => {
