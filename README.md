@@ -21,6 +21,7 @@ lên và đánh giá nguy cơ tương tác chéo.
 **Trung bình**, **Nghiêm trọng**.
 - **Giải thích cơ chế ngắn gọn:** Trình bày cơ chế dược động học/dược lực học dễ
 hiểu và khuyến nghị hướng xử trí tham khảo.
+- **Chatbot hội thoại đa lượt có ghi nhớ ngữ cảnh phiên (v2.0):** Lưu lịch sử trao đổi ngắn hạn trong phiên làm việc giúp Dược sĩ AI ghi nhớ toàn bộ các thuốc và câu hỏi trước đó; hỗ trợ giao diện bong bóng hội thoại Markdown, trạng thái phản hồi trực tiếp, 3 nút gợi ý câu hỏi nhanh (Quick Prompts) và nút **Cuộc trò chuyện mới** để đặt lại ngữ cảnh.
 - **Cảnh báo an toàn y khoa:** Luôn hiển thị thông báo miễn trừ trách nhiệm ở cuối
 mọi kết quả phản hồi.
 
@@ -53,11 +54,10 @@ npm run dev
 
 ## 5. Cách sử dụng ứng dụng
 1. Truy cập địa chỉ trang web đã triển khai trên trình duyệt.
-2. Nhập tên các loại thuốc đang sử dụng vào ô nhập liệu (ví dụ: *Warfarin, Aspirin,
-Ibuprofen*).
-3. Nhấn nút **Phân tích** và chờ AI Agent xử lý trong vài giây.
-4. Đọc bảng đánh giá mức độ tương tác, giải thích cơ chế và lưu ý dòng cảnh báo y
-khoa ở cuối trang.
+2. Nhập tên các loại thuốc đang sử dụng hoặc câu hỏi lâm sàng vào khung chat ở cuối màn hình (ví dụ: *Warfarin, Aspirin, Ibuprofen*) hoặc chọn nhanh từ **3 nút gợi ý câu hỏi nhanh** ngay trên ô nhập liệu / các ca lâm sàng mẫu.
+3. Nhấn **Enter** (hoặc nút **Gửi**) và chờ **Dược sĩ AI đang trả lời...** trong vài giây.
+4. Đọc bảng tóm tắt đánh giá mức độ tương tác, giải thích cơ chế và dòng cảnh báo y khoa ở cuối phản hồi; tiếp tục đặt các câu hỏi nối tiếp (về thời điểm uống thuốc, thực phẩm cần kiêng...) ngay trong cùng phiên để AI trả lời theo ngữ cảnh đã ghi nhớ.
+5. Khi muốn kiểm tra một đơn thuốc mới độc lập, nhấn nút **Cuộc trò chuyện mới** ở góc trên bên phải để xóa lịch sử ngữ cảnh phiên cũ.
 ## 6. Cách cập nhật và nâng cấp ứng dụng
 1. Mở dự án trong chế độ **Build** trên **Google AI Studio**.
 2. Nhập yêu cầu chỉnh sửa giao diện/tính năng mới vào khung chat của AI Studio và
